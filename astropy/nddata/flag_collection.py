@@ -3,9 +3,12 @@
 
 import numpy as np
 
+from astropy.utils.decorators import deprecated
+
 __all__ = ["FlagCollection"]
 
 
+@deprecated("9.0", alternative="a BitMask instance as the mask")
 class FlagCollection(dict):
     """
     The purpose of this class is to provide a dictionary for

@@ -117,6 +117,49 @@ A mask is a boolean array the same size as the data in which a value of
 ``True`` indicates that a particular pixel should be masked (*i.e.*, not be
 included in arithmetic operations or aggregation).
 
+A mask can also be an instance of a `~astropy.nddata.BitMask` subclass, which
+records *why* each pixel is masked. Each bit of its integers has a name, and a
+pixel is masked if any bit is set:
+
+    >>> from astropy.nddata import BitDef, BitMask
+    >>> class ImageBitMask(BitMask):
+    ...     prefix = "MASK"
+    ...     bits = [
+    ...         BitDef("SATURATED", 0, "Pixel is saturated"),
+    ...         BitDef("COSMICRAY", 1, "Pixel is affected by a cosmic ray"),
+    ...     ]
+    >>> mask = ImageBitMask(shape=(10, 10))
+    >>> mask.SATURATED[2, 3] = True
+    >>> mask.COSMICRAY[5, 5:7] = True
+    >>> ccd = CCDData(np.zeros((10, 10)), unit="adu", mask=mask)
+    >>> int(ccd.mask.flagged(flag="COSMICRAY").sum())
+    2
+
+Arithmetic on two images whose masks are of the same `~astropy.nddata.BitMask`
+subclass keeps the bits of both. The mask is written to FITS as its integers,
+with the bit definitions in the extension header, and the class given to
+``mask_bitmask`` when reading checks them and reads the mask back:
+
+    >>> ccd.write('my_bitmask_image.fits')
+    >>> ccd2 = CCDData.read('my_bitmask_image.fits', mask_bitmask=ImageBitMask)
+    >>> ccd2.mask.identical(ccd.mask)
+    True
+
+Without ``mask_bitmask``, the mask is read as a boolean array.
+
+.. deprecated:: 9.0
+
+    Flags, `~astropy.nddata.FlagCollection` and ``hdu_flags`` are deprecated,
+    and may be removed in a future version. Use a `~astropy.nddata.BitMask`
+    instance as the mask instead.
+
+..
+  The examples of flags below issue the deprecation warnings.
+
+  >>> import warnings
+  >>> from astropy.utils.exceptions import AstropyDeprecationWarning
+  >>> warnings.simplefilter("ignore", AstropyDeprecationWarning)
+
 Flags are one or more additional arrays (of any type) whose shape matches the
 shape of the data. One particularly useful type of flag is a bit planes; for
 more details about bit planes and the functions ``astropy`` provides for

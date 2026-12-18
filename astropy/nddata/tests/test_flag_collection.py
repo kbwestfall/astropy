@@ -6,6 +6,12 @@ import pytest
 
 from astropy.nddata import FlagCollection
 
+# FlagCollection is deprecated; test_ccddata.py checks the warning.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:The FlagCollection class is deprecated"
+    ":astropy.utils.exceptions.AstropyDeprecationWarning"
+)
+
 
 def test_init():
     FlagCollection(shape=(1, 2, 3))

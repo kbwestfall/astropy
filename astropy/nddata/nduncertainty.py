@@ -10,6 +10,8 @@ import numpy as np
 from astropy import log
 from astropy.units import Quantity, Unit, UnitConversionError
 
+from .bitmask import BitMask
+
 __all__ = [
     "IncompatibleUncertaintiesException",
     "InverseVariance",
@@ -633,9 +635,13 @@ class _VariancePropagationMixin:
 
         # collapse an ND array over arbitrary dimensions:
         preserve_axes = [ax for ax in all_axes if ax not in axis]
+        # A bit mask cannot be reshaped, so its booleans are used.
+        mask = self.parent_nddata.mask
+        if isinstance(mask, BitMask):
+            mask = np.asarray(mask, dtype=bool)
         meas = np.ma.masked_array(
             _move_preserved_axes_first(self.parent_nddata.data, preserve_axes),
-            _move_preserved_axes_first(self.parent_nddata.mask, preserve_axes),
+            _move_preserved_axes_first(mask, preserve_axes),
         )
         err = _move_preserved_axes_first(self.array, preserve_axes)
 

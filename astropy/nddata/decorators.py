@@ -7,7 +7,7 @@ from functools import wraps
 from inspect import signature
 from itertools import islice
 
-from astropy.utils.exceptions import AstropyUserWarning
+from astropy.utils.exceptions import AstropyDeprecationWarning, AstropyUserWarning
 
 from .nddata import NDData
 
@@ -178,7 +178,16 @@ def support_nddata(
                     # We only need to do something if the property exists on
                     # the NDData object
                     try:
-                        value = getattr(data, prop)
+                        if prop == "flags":
+                            # Reading the deprecated flags here is not the
+                            # caller's doing, so it gives no warning.
+                            with warnings.catch_warnings():
+                                warnings.simplefilter(
+                                    "ignore", AstropyDeprecationWarning
+                                )
+                                value = getattr(data, prop)
+                        else:
+                            value = getattr(data, prop)
                     except AttributeError:
                         continue
                     # Skip if the property exists but is None or empty.

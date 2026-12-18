@@ -4,6 +4,19 @@
 Utility Functions for Handling Bit Masks and Mask Arrays
 ********************************************************
 
+.. deprecated:: 9.0
+
+    The functions and classes described here are deprecated, and may be
+    removed in a future version. Use a `~astropy.nddata.BitMask` subclass
+    instead.
+
+..
+  The examples below issue the deprecation warnings.
+
+  >>> import warnings
+  >>> from astropy.utils.exceptions import AstropyDeprecationWarning
+  >>> warnings.simplefilter("ignore", AstropyDeprecationWarning)
+
 It is common to use `bit fields <https://en.wikipedia.org/wiki/Bit_field>`_,
 such as integer variables whose individual bits represent some attributes, to
 characterize the state of data. For example, Hubble Space Telescope (HST) uses

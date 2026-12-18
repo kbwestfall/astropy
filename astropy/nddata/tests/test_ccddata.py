@@ -11,6 +11,7 @@ from astropy import log
 from astropy import units as u
 from astropy.io import fits
 from astropy.nddata import _testing as nd_testing
+from astropy.nddata.bitmask import BitDef, BitMask, BitMaskError
 from astropy.nddata.ccddata import CCDData
 from astropy.nddata.flag_collection import FlagCollection
 from astropy.nddata.nduncertainty import (
@@ -26,8 +27,16 @@ from astropy.utils.data import (
     get_pkg_data_filename,
     get_pkg_data_filenames,
 )
-from astropy.utils.exceptions import AstropyWarning
+from astropy.utils.exceptions import AstropyDeprecationWarning, AstropyWarning
 from astropy.wcs import WCS, FITSFixedWarning
+
+# The flags of NDDataArray and CCDData, FlagCollection and hdu_flags are
+# deprecated; the tests of the deprecations themselves check the warnings.
+ignore_flags_deprecation = pytest.mark.filterwarnings(
+    "ignore:(The flags of NDDataArray|hdu_flags is deprecated"
+    "|The FlagCollection class is deprecated)"
+    ":astropy.utils.exceptions.AstropyDeprecationWarning"
+)
 
 DEFAULT_DATA_SIZE = 100
 
@@ -1169,6 +1178,7 @@ def test_write_read_psf(tmp_path):
     np.testing.assert_array_equal(ccd_data.psf, ccd_disk.psf)
 
 
+@ignore_flags_deprecation
 def test_write_read_with_array_flags(tmp_path):
     # Test that if flags are present they are saved and loaded by default.
     ccd_data = create_ccd_data()
@@ -1186,6 +1196,7 @@ def test_write_read_with_array_flags(tmp_path):
     np.testing.assert_array_equal(ccd_data.flags, ccd_after.flags)
 
 
+@ignore_flags_deprecation
 def test_write_read_with_flag_collection(tmp_path):
     # Test that if flags are present as a FlagCollection they
     # are saved and loaded by default.
@@ -1220,6 +1231,7 @@ def test_write_read_with_flag_collection(tmp_path):
     )
 
 
+@ignore_flags_deprecation
 def test_write_read_with_no_flags(tmp_path):
     # Test that if no flags are present they are not saved or loaded.
     ccd_data = create_ccd_data()
@@ -1231,6 +1243,7 @@ def test_write_read_with_no_flags(tmp_path):
     assert ccd_after.flags is None
 
 
+@ignore_flags_deprecation
 def test_wrong_flags():
     ccd_data = create_ccd_data()
     wrong_size_flags = np.zeros((5, 5), dtype=np.uint8)
@@ -1246,3 +1259,130 @@ def test_wrong_flags():
 
     with pytest.raises(ValueError):
         ccd_data.flags = "foo"
+
+
+class PixelBitMask(BitMask):
+    """A two-bit mask for the tests of BitMask masks."""
+
+    prefix = "PIXBIT"
+    bits = [
+        BitDef("SATURATED", 0, "Pixel is saturated"),
+        BitDef("COSMICRAY", 1, "Pixel is affected by a cosmic ray"),
+    ]
+
+
+class RenamedBitMask(BitMask):
+    """PixelBitMask with a bit renamed, so that its definitions differ."""
+
+    prefix = "PIXBIT"
+    bits = [
+        BitDef("SATURATED", 0, "Pixel is saturated"),
+        BitDef("CR", 1, "Pixel is affected by a cosmic ray"),
+    ]
+
+
+def _ccd_with_bitmask(dtype=np.uint8):
+    """
+    Return a CCDData whose mask is a PixelBitMask.
+
+    Parameters
+    ----------
+    dtype : type, optional
+        The integer type of the mask.
+
+    Returns
+    -------
+    CCDData
+        The image.
+    """
+    mask = PixelBitMask(np.zeros((DEFAULT_DATA_SIZE, DEFAULT_DATA_SIZE), dtype=dtype))
+    mask.SATURATED[10:20, 5] = True
+    mask.COSMICRAY[15, 0:10] = True
+    ccd = create_ccd_data()
+    ccd.mask = mask
+    return ccd
+
+
+def test_bitmask_mask_is_kept():
+    ccd = _ccd_with_bitmask()
+    assert isinstance(ccd.mask, PixelBitMask), "CCDData keeps a BitMask mask"
+
+
+def test_bitmask_mask_to_hdu():
+    ccd = _ccd_with_bitmask()
+    hdu = ccd.to_hdu()["MASK"]
+    np.testing.assert_array_equal(
+        hdu.data, ccd.mask.array, err_msg="The mask is written as its integers"
+    )
+    assert hdu.header["PIXBIT01"] == "COSMICRAY", "The bit definitions are written"
+    assert hdu.header["PIXBITH"] == PixelBitMask.fingerprint(), (
+        "The fingerprint is written"
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.uint16, np.int32, np.int64])
+def test_write_read_bitmask_mask(tmp_path, dtype):
+    ccd = _ccd_with_bitmask(dtype)
+    filename = tmp_path / "bitmask.fits"
+    ccd.write(filename)
+    ccd_disk = CCDData.read(filename, mask_bitmask=PixelBitMask)
+    assert isinstance(ccd_disk.mask, PixelBitMask), "The mask is read as the class"
+    assert ccd_disk.mask.identical(ccd.mask), "The bits survive the round trip"
+    assert ccd_disk.mask.dtype.type is dtype, (
+        "The integer type survives the round trip, in FITS byte order"
+    )
+
+
+def test_read_bitmask_mask_without_class_is_boolean(tmp_path):
+    ccd = _ccd_with_bitmask()
+    filename = tmp_path / "bitmask.fits"
+    ccd.write(filename)
+    ccd_disk = CCDData.read(filename)
+    np.testing.assert_array_equal(
+        ccd_disk.mask,
+        ccd.mask.flagged(),
+        err_msg="Without mask_bitmask, the mask is read as booleans",
+    )
+
+
+def test_read_bitmask_mask_with_other_definitions_is_refused(tmp_path):
+    ccd = _ccd_with_bitmask()
+    filename = tmp_path / "bitmask.fits"
+    ccd.write(filename)
+    with pytest.raises(BitMaskError, match="do not match RenamedBitMask"):
+        CCDData.read(filename, mask_bitmask=RenamedBitMask)
+
+
+def test_read_boolean_mask_as_bitmask_is_refused(tmp_path):
+    ccd = create_ccd_data()
+    ccd.mask = ccd.data > 0
+    filename = tmp_path / "boolean.fits"
+    ccd.write(filename)
+    with pytest.raises(BitMaskError, match="records no bit definitions"):
+        CCDData.read(filename, mask_bitmask=PixelBitMask)
+
+
+def test_read_mask_bitmask_must_be_a_class(tmp_path):
+    filename = tmp_path / "plain.fits"
+    create_ccd_data().write(filename)
+    with pytest.raises(TypeError, match="mask_bitmask must be a BitMask subclass"):
+        CCDData.read(filename, mask_bitmask=_ccd_with_bitmask().mask)
+
+
+def test_flags_and_flag_collection_are_deprecated():
+    with pytest.warns(AstropyDeprecationWarning, match="flags of NDDataArray") as w:
+        CCDData(np.ones(3), unit="adu", flags=np.zeros(3))
+    assert len(w) == 1, "Giving flags= to CCDData warns once"
+    with pytest.warns(AstropyDeprecationWarning, match="FlagCollection class"):
+        FlagCollection(shape=(3,))
+
+
+def test_hdu_flags_is_deprecated(tmp_path):
+    filename = tmp_path / "flags.fits"
+    ccd = create_ccd_data()
+    with pytest.warns(AstropyDeprecationWarning, match="hdu_flags is deprecated") as w:
+        ccd.write(filename, hdu_flags="FLAGS")
+    assert len(w) == 1, "Writing with hdu_flags warns once"
+    with pytest.warns(AstropyDeprecationWarning, match="hdu_flags is deprecated") as w:
+        CCDData.read(filename, hdu_flags="FLAGS")
+    assert len(w) == 1, "Reading with hdu_flags warns once"

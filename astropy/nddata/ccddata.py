@@ -2,6 +2,7 @@
 """This module implements the base CCDData class."""
 
 import itertools
+import warnings
 
 import numpy as np
 
@@ -9,8 +10,10 @@ from astropy import log
 from astropy import units as u
 from astropy.io import fits, registry
 from astropy.utils.decorators import sharedmethod
+from astropy.utils.exceptions import AstropyDeprecationWarning
 from astropy.wcs import WCS
 
+from .bitmask import BitMask
 from .compat import NDDataArray
 from .flag_collection import FlagCollection
 from .nduncertainty import (
@@ -101,14 +104,19 @@ class CCDData(NDDataArray):
         is assumed to be, and stored as, a `~astropy.nddata.StdDevUncertainty`.
         Default is ``None``.
 
-    mask : `~numpy.ndarray` or None, optional
+    mask : `~numpy.ndarray`, `~astropy.nddata.BitMask` or None, optional
         Mask for the data, given as a boolean Numpy array with a shape
         matching that of the data. The values must be `False` where
         the data is *valid* and `True` when it is not (like Numpy
         masked arrays). If ``data`` is a numpy masked array, providing
         ``mask`` here will causes the mask from the masked array to be
-        ignored.
+        ignored. A `~astropy.nddata.BitMask` instance is kept as it is,
+        so that the mask records which bits are set; anything else is
+        converted to booleans.
         Default is ``None``.
+
+        .. versionchanged:: 9.0
+            A `~astropy.nddata.BitMask` instance is kept.
 
     flags : `~numpy.ndarray` or `~astropy.nddata.FlagCollection` or None, \
             optional
@@ -117,6 +125,9 @@ class CCDData(NDDataArray):
         data, or as a `~astropy.nddata.FlagCollection` instance which has a
         shape matching that of the data.
         Default is ``None``.
+
+        .. deprecated:: 9.0
+            Use a `~astropy.nddata.BitMask` instance as the ``mask`` instead.
 
     wcs : `~astropy.wcs.WCS` or None, optional
         WCS-object containing the world coordinate system for the data.
@@ -318,6 +329,14 @@ class CCDData(NDDataArray):
             Default is ``'MASK'`` for mask, ``'UNCERT'`` for uncertainty,
             ``'PSFIMAGE'`` for psf, and `None` for flags.
 
+            A boolean mask is written as 0 and 1. A `~astropy.nddata.BitMask`
+            mask is written as its integers, with its bit definitions
+            (`~astropy.nddata.BitMask.to_header`) in the extension header.
+
+            .. deprecated:: 9.0
+                ``hdu_flags``, since flags are deprecated. Use a
+                `~astropy.nddata.BitMask` instance as the mask instead.
+
         wcs_relax : bool
             Value of the ``relax`` parameter to use in converting the WCS to a
             FITS header using `~astropy.wcs.WCS.to_header`. The common
@@ -389,7 +408,14 @@ class CCDData(NDDataArray):
         else:
             hdus = [fits.PrimaryHDU(self.data, header)]
 
-        if hdu_mask and self.mask is not None:
+        if hdu_mask and isinstance(self.mask, BitMask):
+            # A bit mask is written as its integers, with the bit definitions
+            # that give them their meaning.
+            hduMask = fits.ImageHDU(
+                self.mask.array, type(self.mask).to_header(), name=hdu_mask
+            )
+            hdus.append(hduMask)
+        elif hdu_mask and self.mask is not None:
             # Always assuming that the mask is a np.ndarray (check that it has
             # a 'shape').
             if not hasattr(self.mask, "shape"):
@@ -432,17 +458,24 @@ class CCDData(NDDataArray):
             )
             hdus.append(hduUncert)
 
-        if hdu_flags and self.flags is not None:
+        if hdu_flags is not None:
+            warnings.warn(
+                "hdu_flags is deprecated and may be removed in a future version, "
+                "since flags are.  Use a BitMask instance as the mask instead.",
+                AstropyDeprecationWarning,
+                stacklevel=2,
+            )
+        if hdu_flags and self._flags is not None:
             # Flags can be either a numpy array or a FlagCollection
-            if isinstance(self.flags, np.ndarray):
+            if isinstance(self._flags, np.ndarray):
                 # Simple numpy array of flags - save as a single ImageHDU
-                hduFlags = fits.ImageHDU(self.flags, name=hdu_flags)
+                hduFlags = fits.ImageHDU(self._flags, name=hdu_flags)
                 hdus.append(hduFlags)
-            elif isinstance(self.flags, FlagCollection):
+            elif isinstance(self._flags, FlagCollection):
                 # FlagCollection is a dict of flag arrays - save each as
                 # separate ImageHDU. Use hdu_flags as a prefix for the
                 # extension names
-                for flag_name, flag_array in self.flags.items():
+                for flag_name, flag_array in self._flags.items():
                     # Create extension name by combining prefix with flag
                     # name
                     if flag_array.dtype == bool:
@@ -601,6 +634,7 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
     hdu_flags=None,
     key_uncertainty_type="UTYPE",
     hdu_psf="PSFIMAGE",
+    mask_bitmask=None,
     **kwd,
 ):
     """
@@ -632,6 +666,8 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
     hdu_mask : str or None, optional
         FITS extension from which the mask should be initialized. If the
         extension does not exist the mask of the CCDData is ``None``.
+        Unless ``mask_bitmask`` is given, the mask is boolean: `True` where
+        the stored value is not zero.
         Default is ``'MASK'``.
 
     hdu_flags : str or None, optional
@@ -644,6 +680,10 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
         If no matching extension exists, the flags of the CCDData is ``None``.
         Default is ``None``.
 
+        .. deprecated:: 9.0
+            Flags are deprecated. Use a `~astropy.nddata.BitMask` instance as
+            the mask, and ``mask_bitmask``, instead.
+
     key_uncertainty_type : str, optional
         The header key name where the class name of the uncertainty  is stored
         in the hdu of the uncertainty (if any).
@@ -655,9 +695,28 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
         FITS extension from which the psf image should be initialized. If the
         extension does not exist the psf of the CCDData is `None`.
 
+    mask_bitmask : `~astropy.nddata.BitMask` subclass or None, optional
+        The class of a bit mask stored in ``hdu_mask``. If given, the bit
+        definitions in the extension header are checked against the class
+        (`~astropy.nddata.BitMask.validate_header`), and the mask is an
+        instance of it holding the stored integers. If ``None``, the mask is
+        boolean.
+        Default is ``None``.
+
+        .. versionadded:: 9.0
+
     kwd :
         Any additional keyword parameters are passed through to the FITS reader
         in :mod:`astropy.io.fits`; see Notes for additional discussion.
+
+    Raises
+    ------
+    TypeError
+        If ``mask_bitmask`` is not a `~astropy.nddata.BitMask` subclass.
+
+    `~astropy.nddata.BitMaskError`
+        If ``mask_bitmask`` is given and the bit definitions in the mask
+        extension's header are missing or do not match it.
 
     Notes
     -----
@@ -665,6 +724,20 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
     be scaled and the keywords used to manage scaled data in
     :mod:`astropy.io.fits` are disabled.
     """
+    if mask_bitmask is not None and not (
+        isinstance(mask_bitmask, type) and issubclass(mask_bitmask, BitMask)
+    ):
+        raise TypeError(
+            f"mask_bitmask must be a BitMask subclass, not {mask_bitmask!r}."
+        )
+    if hdu_flags is not None:
+        warnings.warn(
+            "hdu_flags is deprecated and may be removed in a future version, since "
+            "flags are.  Use a BitMask instance as the mask, and mask_bitmask, "
+            "instead.",
+            AstropyDeprecationWarning,
+            stacklevel=2,
+        )
     unsupport_open_keywords = {
         "do_not_scale_image_data": "Image data must be scaled.",
         "scale_back": "Scale information is not preserved.",
@@ -687,7 +760,11 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
         else:
             uncertainty = None
 
-        if hdu_mask is not None and hdu_mask in hdus:
+        if hdu_mask is not None and hdu_mask in hdus and mask_bitmask is not None:
+            # A bit mask is read only under the definitions it was written with.
+            mask_bitmask.validate_header(hdus[hdu_mask].header)
+            mask = mask_bitmask(hdus[hdu_mask].data)
+        elif hdu_mask is not None and hdu_mask in hdus:
             # Mask is saved as uint but we want it to be boolean.
             mask = hdus[hdu_mask].data.astype(np.bool_)
         else:
@@ -708,7 +785,10 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
                 # Multiple flag extensions - reconstruct FlagCollection
                 # Get the shape from the primary data
                 data_shape = hdus[hdu].data.shape
-                flags = FlagCollection(shape=data_shape)
+                # The deprecation was reported once, above.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", AstropyDeprecationWarning)
+                    flags = FlagCollection(shape=data_shape)
 
                 for ext_name in flag_extensions:
                     # Remove the prefix and underscore to get flag name
@@ -777,16 +857,18 @@ def fits_ccddata_reader(  # ruff: ignore[PLR0917]
         use_unit = unit or fits_unit_string
         hdr, wcs = _generate_wcs_and_update_header(hdr)
 
-        return CCDData(
+        ccd = CCDData(
             hdus[hdu].data,
             meta=hdr,
             unit=use_unit,
             mask=mask,
             uncertainty=uncertainty,
             wcs=wcs,
-            flags=flags,
             psf=psf,
         )
+        # Set without a second deprecation warning.
+        ccd._set_flags(flags)
+        return ccd
 
 
 def fits_ccddata_writer(  # ruff: ignore[PLR0917]
@@ -820,6 +902,14 @@ def fits_ccddata_writer(  # ruff: ignore[PLR0917]
         If ``None`` this attribute is not appended.
         Default is ``'MASK'`` for mask, ``'UNCERT'`` for uncertainty,
         ``'PSFIMAGE'`` for psf, and `None` for flags.
+
+        A boolean mask is written as 0 and 1. A `~astropy.nddata.BitMask`
+        mask is written as its integers, with its bit definitions
+        (`~astropy.nddata.BitMask.to_header`) in the extension header.
+
+        .. deprecated:: 9.0
+            ``hdu_flags``, since flags are deprecated. Use a
+            `~astropy.nddata.BitMask` instance as the mask instead.
 
     key_uncertainty_type : str, optional
         The header key name for the class name of the uncertainty (if any)

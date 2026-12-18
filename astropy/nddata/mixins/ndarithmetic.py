@@ -7,6 +7,7 @@ from typing import TypeVar
 
 import numpy as np
 
+from astropy.nddata.bitmask import mask_or
 from astropy.nddata.nduncertainty import NDUncertainty
 from astropy.units import Quantity, dimensionless_unscaled
 from astropy.utils import format_doc, sharedmethod
@@ -47,9 +48,16 @@ _arit_doc = """
         result will have a copied version of the first operand that has a
         mask). If it is a callable then the specified callable must
         create the results ``mask`` and if necessary provide a copy.
-        Default is `numpy.logical_or`.
+        Default is `~astropy.nddata.mask_or`, which combines two
+        `~astropy.nddata.BitMask` masks of the same class bit by bit, and any
+        other masks with `numpy.logical_or`.
 
         .. versionadded:: 1.2
+
+        .. versionchanged:: 9.0
+            The default was `numpy.logical_or`.  An explicit
+            `numpy.logical_or` gives a boolean mask even for two
+            `~astropy.nddata.BitMask` masks.
 
     handle_meta : callable, ``'first_found'`` or ``None``, optional
         If ``None`` the result will have no meta. If ``'first_found'`` the
@@ -172,7 +180,7 @@ class NDArithmeticMixin:
         operation,
         operand,
         propagate_uncertainties=True,
-        handle_mask=np.logical_or,
+        handle_mask=mask_or,
         handle_meta=None,
         uncertainty_correlation=0,
         compare_wcs="first_found",

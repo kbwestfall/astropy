@@ -4,12 +4,23 @@
 
 import numpy as np
 import pytest
+from numpy.testing import assert_array_equal
 
 from astropy import units as u
+from astropy.nddata.bitmask import BitDef, BitMask
 from astropy.nddata.compat import NDDataArray
 from astropy.nddata.nddata import NDData
 from astropy.nddata.nduncertainty import StdDevUncertainty
+from astropy.utils.exceptions import AstropyDeprecationWarning
 from astropy.wcs import WCS
+
+# The flags of NDDataArray and CCDData, FlagCollection and hdu_flags are
+# deprecated; the tests of the deprecations themselves check the warnings.
+ignore_flags_deprecation = pytest.mark.filterwarnings(
+    "ignore:(The flags of NDDataArray|hdu_flags is deprecated"
+    "|The FlagCollection class is deprecated)"
+    ":astropy.utils.exceptions.AstropyDeprecationWarning"
+)
 
 NDDATA_ATTRIBUTES = [
     "mask",
@@ -25,6 +36,7 @@ NDDATA_ATTRIBUTES = [
 ]
 
 
+@ignore_flags_deprecation
 def test_nddataarray_has_attributes_of_old_nddata():
     ndd = NDDataArray([1, 2, 3])
     for attr in NDDATA_ATTRIBUTES:
@@ -76,18 +88,21 @@ def test_nddata_conversion():
         ["a", "b"],
     ],
 )
+@ignore_flags_deprecation
 def test_nddata_flags_init_without_np_array(flags_in):
     ndd = NDDataArray([1, 1], flags=flags_in)
     assert (ndd.flags == flags_in).all()
 
 
 @pytest.mark.parametrize("shape", [(10,), (5, 5), (3, 10, 10)])
+@ignore_flags_deprecation
 def test_nddata_flags_invalid_shape(shape):
     with pytest.raises(ValueError) as exc:
         NDDataArray(np.zeros((10, 10)), flags=np.ones(shape))
     assert exc.value.args[0] == "dimensions of flags do not match data"
 
 
+@ignore_flags_deprecation
 def test_convert_unit_to():
     # convert_unit_to should return a copy of its input
     d = NDDataArray(np.ones((5, 5)))
@@ -132,6 +147,7 @@ def test_init_of_subclass_in_convert_unit_to():
 
 
 # Test for issue #4129:
+@ignore_flags_deprecation
 def test_nddataarray_from_nddataarray():
     ndd1 = NDDataArray(
         [1.0, 4.0, 9.0], uncertainty=StdDevUncertainty([1.0, 2.0, 3.0]), flags=[0, 1, 0]
@@ -155,3 +171,103 @@ def test_nddataarray_from_nddata():
     assert ndd2.data is ndd1.data
     assert ndd2.uncertainty is ndd1.uncertainty
     assert ndd2.meta == ndd1.meta
+
+
+class PixelBitMask(BitMask):
+    """A two-bit mask for the tests of BitMask masks."""
+
+    bits = [
+        BitDef("SATURATED", 0, "Pixel is saturated"),
+        BitDef("COSMICRAY", 1, "Pixel is affected by a cosmic ray"),
+    ]
+
+
+def _pixel_mask():
+    """
+    Return a 2x3 mask with one bit set in each of two pixels.
+
+    Returns
+    -------
+    PixelBitMask
+        The mask.
+    """
+    mask = PixelBitMask(shape=(2, 3))
+    mask.SATURATED[0, 1] = True
+    mask.COSMICRAY[1, 2] = True
+    return mask
+
+
+def test_bitmask_mask_is_kept():
+    mask = _pixel_mask()
+    ndd = NDDataArray(np.ones((2, 3)), mask=mask)
+    assert ndd.mask is mask, "A BitMask instance is kept as the mask, not converted"
+
+
+def test_integer_mask_is_converted_to_bool():
+    ndd = NDDataArray(np.ones(3), mask=np.array([0, 2, 0]))
+    assert_array_equal(
+        ndd.mask,
+        [False, True, False],
+        err_msg="An integer array is converted to booleans, non-zero being True",
+    )
+
+
+def test_bitmask_mask_without_array_is_refused():
+    with pytest.raises(ValueError, match="PixelBitMask given as the mask has no array"):
+        NDDataArray(np.ones(3), mask=PixelBitMask())
+
+
+def test_bitmask_mask_of_wrong_shape_is_refused():
+    with pytest.raises(ValueError, match=r"dimensions of mask \(2, 3\) and data"):
+        NDDataArray(np.ones(3), mask=_pixel_mask())
+
+
+def test_bitmask_mask_is_sliced():
+    ndd = NDDataArray(np.ones((2, 3)), mask=_pixel_mask())
+    sliced = ndd[1:, 1:]
+    assert isinstance(sliced.mask, PixelBitMask), "Slicing keeps the mask class"
+    assert_array_equal(
+        sliced.mask.array,
+        [[0, 2]],
+        err_msg="Slicing keeps the bits of the selected pixels",
+    )
+
+
+def test_bitmask_mask_as_numpy_masked_array():
+    ndd = NDDataArray(np.arange(6.0).reshape(2, 3), mask=_pixel_mask())
+    masked = np.ma.array(ndd.data, mask=ndd.mask)
+    assert_array_equal(
+        masked.mask,
+        [[False, True, False], [False, False, True]],
+        err_msg="A pixel with any bit set is masked in a numpy masked array",
+    )
+    assert_array_equal(
+        np.asanyarray(ndd).mask,
+        masked.mask,
+        err_msg="NDDataArray converts to a masked array with the same mask",
+    )
+
+
+def test_bitmask_mask_survives_copies():
+    mask = _pixel_mask()
+    ndd = NDDataArray(np.ones((2, 3)), mask=mask, unit="m")
+    for other in (NDDataArray(ndd), ndd.convert_unit_to("km")):
+        assert isinstance(other.mask, PixelBitMask), "The mask class is kept"
+        assert other.mask.identical(mask), "The bits are kept"
+
+
+def test_flags_are_deprecated():
+    with pytest.warns(AstropyDeprecationWarning, match="flags of NDDataArray") as w:
+        ndd = NDDataArray([1, 2], flags=np.array([0, 1]))
+    assert len(w) == 1, "Giving flags= warns once"
+    with pytest.warns(AstropyDeprecationWarning, match="flags of NDDataArray"):
+        ndd.flags
+    with pytest.warns(AstropyDeprecationWarning, match="flags of NDDataArray"):
+        ndd.flags = np.array([1, 0])
+
+
+def test_flags_copied_from_nddataarray_do_not_warn(recwarn):
+    with pytest.warns(AstropyDeprecationWarning, match="flags of NDDataArray"):
+        ndd = NDDataArray([1, 2], flags=np.array([0, 1]))
+    NDDataArray(ndd)
+    assert len(recwarn) == 0, "Flags carried over from an NDDataArray do not warn"

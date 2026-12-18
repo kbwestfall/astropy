@@ -1,6 +1,8 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 
+import inspect
 import operator
+import warnings
 from copy import deepcopy
 
 import numpy as np
@@ -8,8 +10,9 @@ import pytest
 from numpy.testing import assert_array_almost_equal, assert_array_equal
 
 from astropy import units as u
-from astropy.nddata import CCDData, NDDataRef
+from astropy.nddata import CCDData, NDDataRef, mask_or
 from astropy.nddata import _testing as nd_testing
+from astropy.nddata.bitmask import BitDef, BitMask, BitMaskError, BitMaskWarning
 from astropy.nddata.nduncertainty import (
     IncompatibleUncertaintiesException,
     InverseVariance,
@@ -1590,3 +1593,130 @@ def test_arithmetics_dtypes_uncert_mask(nddata_ref1, nddata_ref2, meth):
     assert np.ma.allclose(out.data, ref_dat)
     assert np.ma.allclose(out.uncertainty.array, ref_unc)
     assert_array_equal(out.mask, ref_msk)
+
+
+class PixelBitMask(BitMask):
+    """A two-bit mask for the tests of BitMask masks."""
+
+    bits = [
+        BitDef("SATURATED", 0, "Pixel is saturated"),
+        BitDef("COSMICRAY", 1, "Pixel is affected by a cosmic ray"),
+    ]
+
+
+class OtherBitMask(BitMask):
+    """A mask of another class, whose bits mean something else."""
+
+    bits = [BitDef("HOT", 0, "Pixel is hot")]
+
+
+def _pixel_mask(values, cls=PixelBitMask):
+    """
+    Return a mask of the given values.
+
+    Parameters
+    ----------
+    values : list of int
+        The bit values.
+    cls : type, optional
+        The mask class.
+
+    Returns
+    -------
+    BitMask
+        The mask.
+    """
+    return cls(np.array(values, dtype=np.uint8))
+
+
+def test_default_handle_mask_is_mask_or():
+    default = inspect.signature(NDDataArithmetic._arithmetic).parameters["handle_mask"]
+    assert default.default is mask_or, "The default handle_mask is mask_or"
+
+
+@pytest.mark.parametrize("method", ["add", "subtract", "multiply", "divide"])
+def test_bitmask_masks_of_one_class_keep_their_bits(method):
+    nd1 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 1, 0]))
+    nd2 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 2, 2]))
+    result = getattr(nd1, method)(nd2)
+    assert isinstance(result.mask, PixelBitMask), "The result has a mask of the class"
+    assert_array_equal(
+        result.mask.array, [0, 3, 2], err_msg="The bits of both masks are combined"
+    )
+
+
+def test_bitmask_and_boolean_masks_give_boolean():
+    nd1 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 1, 0]))
+    nd2 = NDDataArithmetic(np.ones(3), mask=np.array([True, False, False]))
+    for result in (nd1.add(nd2), nd2.add(nd1)):
+        assert_array_equal(
+            result.mask,
+            [True, True, False],
+            err_msg="A bit mask and a boolean mask combine as booleans",
+        )
+
+
+def test_bitmask_masks_of_different_classes_warn():
+    nd1 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 1, 0]))
+    nd2 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([1, 0, 0], OtherBitMask))
+    with pytest.warns(BitMaskWarning, match="OtherBitMask, whose bits mean different"):
+        result = nd1.add(nd2)
+    assert_array_equal(
+        result.mask,
+        [True, True, False],
+        err_msg="Masks of different classes combine as booleans",
+    )
+
+
+def test_explicit_logical_or_gives_boolean():
+    nd1 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 1, 0]))
+    nd2 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 2, 2]))
+    nd3 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([1, 0, 0], OtherBitMask))
+    assert_array_equal(
+        nd1.add(nd2, handle_mask=np.logical_or).mask,
+        [False, True, True],
+        err_msg="An explicit logical_or gives booleans for masks of one class",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = nd1.add(nd3, handle_mask=np.logical_or)
+    assert_array_equal(
+        result.mask,
+        [True, True, False],
+        err_msg="An explicit logical_or of different classes gives booleans",
+    )
+
+
+def test_explicit_bitwise_or_with_mixed_masks_is_refused():
+    nd1 = NDDataArithmetic(np.ones(3), mask=_pixel_mask([0, 1, 0]))
+    nd2 = NDDataArithmetic(np.ones(3), mask=np.array([True, False, False]))
+    with pytest.raises(BitMaskError, match="takes only other PixelBitMask masks"):
+        nd1.add(nd2, handle_mask=np.bitwise_or)
+
+
+def test_bitmask_mask_with_operand_without_mask():
+    mask = _pixel_mask([0, 1, 0])
+    nd1 = NDDataArithmetic(np.ones(3), mask=mask)
+    for result in (nd1.add(2), nd1.add(NDDataArithmetic(np.ones(3)))):
+        assert isinstance(result.mask, PixelBitMask), "The only mask is kept"
+        assert result.mask.identical(mask), "The only mask keeps its bits"
+        assert result.mask is not mask, "The only mask is copied"
+
+
+def test_bitmask_mask_in_collapse_operations():
+    mask = PixelBitMask(shape=(2, 3))
+    mask.SATURATED[0, 1] = True
+    nd = NDDataArithmetic(
+        np.arange(6.0).reshape(2, 3),
+        mask=mask,
+        uncertainty=StdDevUncertainty(np.ones((2, 3))),
+    )
+    assert_array_equal(
+        nd.sum(axis=0).mask,
+        [False, True, False],
+        err_msg="A collapse gives a boolean mask",
+    )
+    result = nd.min(axis=1, propagate_uncertainties=True)
+    assert_array_equal(
+        result.data, [0.0, 3.0], err_msg="min along an axis works with a bit mask"
+    )

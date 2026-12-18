@@ -1,12 +1,15 @@
 # Licensed under a 3-clause BSD style license - see LICENSE.rst
 # This module contains a class equivalent to pre-1.0 NDData.
 
+import warnings
 
 import numpy as np
 
 from astropy import log
 from astropy.units import Unit, UnitConversionError, UnitsError  # noqa: F401
+from astropy.utils.exceptions import AstropyDeprecationWarning
 
+from .bitmask import BitMask
 from .flag_collection import FlagCollection
 from .mixins.ndarithmetic import NDArithmeticMixin
 from .mixins.ndio import NDIOMixin
@@ -38,7 +41,7 @@ class NDDataArray(NDArithmeticMixin, NDSlicingMixin, NDIOMixin, NDData):
     uncertainty : `~astropy.nddata.NDUncertainty`, optional
         Uncertainties on the data.
 
-    mask : array-like, optional
+    mask : array-like or `~astropy.nddata.BitMask`, optional
         Mask for the data, given as a boolean Numpy array or any object that
         can be converted to a boolean Numpy array with a shape
         matching that of the data. The values must be ``False`` where
@@ -47,12 +50,22 @@ class NDDataArray(NDArithmeticMixin, NDSlicingMixin, NDIOMixin, NDData):
         ``mask`` here will causes the mask from the masked array to be
         ignored.
 
+        A `~astropy.nddata.BitMask` instance is kept as it is, so that the
+        mask records which bits are set; anything else, including an array of
+        integers, is converted to booleans.
+
+        .. versionchanged:: 9.0
+            A `~astropy.nddata.BitMask` instance is kept.
+
     flags : array-like or `~astropy.nddata.FlagCollection`, optional
         Flags giving information about each pixel. These can be specified
         either as a Numpy array of any type (or an object which can be converted
         to a Numpy array) with a shape matching that of the
         data, or as a `~astropy.nddata.FlagCollection` instance which has a
         shape matching that of the data.
+
+        .. deprecated:: 9.0
+            Use a `~astropy.nddata.BitMask` instance as the ``mask`` instead.
 
     wcs : None, optional
         WCS-object containing the world coordinate system for the data.
@@ -93,14 +106,21 @@ class NDDataArray(NDArithmeticMixin, NDSlicingMixin, NDIOMixin, NDData):
 
         # Initial flags because it is no longer handled in NDData
         # or NDDataBase.
+        if flags is not None:
+            warnings.warn(
+                "The flags of NDDataArray and CCDData are deprecated and may be removed "
+                "in a future version.  Use a BitMask instance as the mask instead.",
+                AstropyDeprecationWarning,
+                stacklevel=2,
+            )
         if isinstance(data, NDDataArray):
             if flags is None:
-                flags = data.flags
+                flags = data._flags
             else:
                 log.info(
                     "Overwriting NDDataArrays's current flags with specified flags"
                 )
-        self.flags = flags
+        self._set_flags(flags)
 
     # Implement uncertainty as NDUncertainty to support propagation of
     # uncertainties in arithmetic operations
@@ -167,7 +187,18 @@ class NDDataArray(NDArithmeticMixin, NDSlicingMixin, NDIOMixin, NDData):
     @mask.setter
     def mask(self, value):
         # Check that value is not either type of null mask.
-        if (value is not None) and (value is not np.ma.nomask):
+        if isinstance(value, BitMask):
+            # A bit mask is kept, so that it records which bits are set.
+            if value.array is None:
+                raise ValueError(
+                    f"The {type(value).__name__} given as the mask has no array."
+                )
+            if value.shape != self.data.shape:
+                raise ValueError(
+                    f"dimensions of mask {value.shape} and data {self.data.shape} do not match"
+                )
+            self._mask = value
+        elif (value is not None) and (value is not np.ma.nomask):
             mask = np.asarray(value, dtype=np.bool_)
             if mask.shape != self.data.shape:
                 raise ValueError(
@@ -209,10 +240,44 @@ class NDDataArray(NDArithmeticMixin, NDSlicingMixin, NDIOMixin, NDData):
 
     @property
     def flags(self):
+        """
+        Flags giving information about each pixel.
+
+        .. deprecated:: 9.0
+            Use a `~astropy.nddata.BitMask` instance as the ``mask`` instead.
+        """
+        warnings.warn(
+            "The flags of NDDataArray and CCDData are deprecated and may be removed "
+            "in a future version.  Use a BitMask instance as the mask instead.",
+            AstropyDeprecationWarning,
+            stacklevel=2,
+        )
         return self._flags
 
     @flags.setter
     def flags(self, value):
+        warnings.warn(
+            "The flags of NDDataArray and CCDData are deprecated and may be removed "
+            "in a future version.  Use a BitMask instance as the mask instead.",
+            AstropyDeprecationWarning,
+            stacklevel=2,
+        )
+        self._set_flags(value)
+
+    def _set_flags(self, value):
+        """
+        Set the flags, checking their shape, without the deprecation warning.
+
+        Parameters
+        ----------
+        value : array-like, `~astropy.nddata.FlagCollection` or None
+            The flags.
+
+        Raises
+        ------
+        ValueError
+            If the shape of the flags does not match the data.
+        """
         if value is not None:
             if isinstance(value, FlagCollection):
                 if value.shape != self.shape:

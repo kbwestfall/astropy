@@ -145,7 +145,8 @@ with the bit definitions in the extension header, and the class given to
     >>> ccd2.mask.identical(ccd.mask)
     True
 
-Without ``mask_bitmask``, the mask is read as a boolean array.
+Without ``mask_bitmask``, the mask is read as a boolean array. See
+:ref:`nddata_bitmask` for more about bit masks.
 
 .. deprecated:: 9.0
 

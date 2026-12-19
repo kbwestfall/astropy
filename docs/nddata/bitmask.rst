@@ -418,9 +418,9 @@ An explicit ``handle_mask`` is done as requested, as the last example shows.
 Operations that collapse an axis, such as ``sum`` or ``max``, give a boolean
 mask.
 
-`~astropy.nddata.CCDData.write` writes a `~astropy.nddata.BitMask` mask as
-its integers, with the ``to_header()`` cards in the mask extension. Give the
-class as ``mask_bitmask`` to read it back; the header is checked as by
+``CCDData.write`` writes a `~astropy.nddata.BitMask` mask as its integers,
+with the ``to_header()`` cards in the mask extension. Give the class as
+``mask_bitmask`` to ``CCDData.read`` to read it back; the header is checked as by
 ``validate_header``:
 
     >>> total.write("bitmask_image.fits")

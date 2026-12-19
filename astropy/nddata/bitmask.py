@@ -2272,7 +2272,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
       with an integer type, the values, refusing a cast that could lose bits.
     - Indexing with a slice or an index array returns an instance wrapping
       the selected values, and indexing a single element returns its integer
-      value.  ``dtype``, ``any()``, ``all()``, ``sum()``, :func:`bool` and
+      value.  ``dtype``, ``any()``, ``all()``, ``sum()``, :class:`bool` and
       iteration also follow the integer array.
     - There is no ``astype``, since it would be ambiguous: use
       ``mask.flagged().astype(...)`` or ``mask.array.astype(...)``.
@@ -3937,9 +3937,9 @@ def mask_or(mask1, mask2, **kwargs):
 
     This is :func:`numpy.ma.mask_or` for masks that may be :class:`BitMask`
     instances.  Two masks of the same :class:`BitMask` subclass are combined
-    with :func:`numpy.bitwise_or`, so that the result is a mask of that class
+    with :data:`numpy.bitwise_or`, so that the result is a mask of that class
     with the bits of both.  Any other pair of masks is combined with
-    :func:`numpy.logical_or`, giving a boolean array in which an element is
+    :data:`numpy.logical_or`, giving a boolean array in which an element is
     masked where either mask is set; for a :class:`BitMask` that means any bit,
     declared or not.
 

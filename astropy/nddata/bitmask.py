@@ -1752,6 +1752,26 @@ def _bit_list(bitmask):
     return "none" if len(names) == 0 else ", ".join(names)
 
 
+def _is_selection_string(text):
+    """
+    Tell whether a string is a selection string rather than a single name.
+
+    Parameters
+    ----------
+    text : str
+        The string.
+
+    Returns
+    -------
+    bool
+        True if the string holds anything but word characters, such as an
+        operator, a parenthesis, ``*`` or a space.  A string of word
+        characters alone is taken as a name, even if no bit has it, so that
+        an unknown name is reported as one.
+    """
+    return re.fullmatch(r"\w*", text) is None
+
+
 def _flatten_terms(bitmask, bits):
     """
     Flatten terms given as names, selectors or iterables into a list.
@@ -1771,9 +1791,10 @@ def _flatten_terms(bitmask, bits):
     Raises
     ------
     BitMaskError
-        Raised if a name is not a bit of ``bitmask``, a selector belongs to
-        another class, or an item is neither a name, a selector nor an
-        iterable of them (for example, a number or a boolean array).
+        Raised if a name is not a bit of ``bitmask``, a string is a selection
+        string rather than a name, a selector belongs to another class, or an
+        item is neither a name, a selector nor an iterable of them (for
+        example, a number or a boolean array).
     """
     terms = []
     pending = [bits]
@@ -1788,6 +1809,13 @@ def _flatten_terms(bitmask, bits):
             pending[0:0] = list(item)
         else:
             raise BitMaskError(_flag_type_error(bitmask, item))
+    strings = [t for t in terms if isinstance(t, str) and _is_selection_string(t)]
+    if len(strings) > 0:
+        raise BitMaskError(
+            f"These are selection strings, not bit names: {strings}.  Read a "
+            f"selection string with {bitmask.__name__}.parse(), or give it by itself "
+            "as the flag of flagged() or consolidate()."
+        )
     unrecognized = [t for t in terms if isinstance(t, str) and t not in bitmask.bits]
     if len(unrecognized) > 0:
         raise BitMaskError(
@@ -2752,7 +2780,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         flag : str, list, :class:`BitSelector`, None
-            The bits.  If None, every declared bit, retired ones included.
+            The bits.  A selection string is read by :func:`parse`.  If None, every declared bit,
+            retired ones included.
 
         Returns
         -------
@@ -2764,7 +2793,39 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if isinstance(flag, BitSelector):
             _require_same_class(cls, flag)
             return flag
+        if isinstance(flag, str) and _is_selection_string(flag):
+            return cls.parse(flag)
         return BitSelector(cls, any_of=flag)
+
+    @classmethod
+    def _refuse_selection_string(cls, flag):
+        """
+        Refuse a selection string where bits must be named.
+
+        A selection string says which elements to test, so it is accepted by
+        :func:`flagged` and as the selection given to :func:`consolidate`.
+        The methods that change or unpack bits take a bit name or a list of
+        names instead.
+
+        Parameters
+        ----------
+        flag : object
+            The ``flag`` argument.  Anything but a selection string passes.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if ``flag`` is a selection string.
+        """
+        if not isinstance(flag, str) or not _is_selection_string(flag):
+            return
+        names = re.findall(r"\w+", flag)
+        example = f"{cls.__name__}.keys()" if len(names) == 0 else repr(names)
+        raise BitMaskError(
+            f"{flag!r} is a selection string, which says which elements to test.  "
+            "Give the bits to change or unpack as a bit name or a list of names, "
+            f"such as {example}."
+        )
 
     @classmethod
     def _set_of_names(cls, flag, allow_retired):
@@ -2786,11 +2847,12 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if ``flag`` is None, is not a plain set of names, or names a
-            retired bit that is not allowed.
+            Raised if ``flag`` is None, is a selection string, is not a plain
+            set of names, or names a retired bit that is not allowed.
         """
         if flag is None:
             raise BitMaskError("Name the bits to change.")
+        cls._refuse_selection_string(flag)
         selector = cls._selector(flag)
         names = selector._bit_names()
         if names is None:
@@ -2947,9 +3009,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             Class form only: the mask value or values to test.  Anything
             :func:`numpy.asarray` turns into an integer array is accepted.
         flag : str, list, :class:`BitSelector`, optional
-            The selection: a name or a list of names or selectors, any of
-            which must be true, or a selector, built from the class or parsed
-            from a string by :func:`parse`.  If None, every declared bit is
+            The selection: a selection string, such as ``"SATURATED |
+            COSMICRAY"``, in the syntax of :func:`parse`; a name or a list of
+            names or selectors, any of which must be true; or a selector
+            built from the class.  If None, every declared bit is
             tested, retired ones included, so the result reports whether a
             value is flagged at all.  Undeclared bits are never tested.
         invert : bool, optional
@@ -3033,7 +3096,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         array : int, array-like
             Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
-            The bits to set.  A selector must be a plain set of names, and a
+            The bits to set: a name or a list of names.  A selection string
+            is refused, a selector must be a plain set of names, and a
             retired bit cannot be set.
         select : array-like, int, tuple, slice, optional
             Instance form only, by keyword: a boolean array or an index
@@ -3071,7 +3135,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         array : int, array-like
             Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
-            The bits to clear.  A selector must be a plain set of names.
+            The bits to clear: a name or a list of names.  A selection
+            string is refused, and a selector must be a plain set of names.
             Retired bits can be cleared.
         select : array-like, int, tuple, slice, optional
             Instance form only, by keyword: a boolean array or an index
@@ -3109,8 +3174,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         array : int, array-like
             Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
-            The bits to invert.  A selector must be a plain set of names,
-            and a retired bit cannot be toggled, since that could set it.
+            The bits to invert: a name or a list of names.  A selection
+            string is refused, a selector must be a plain set of names, and
+            a retired bit cannot be toggled, since that could set it.
         select : array-like, int, tuple, slice, optional
             Instance form only, by keyword: a boolean array or an index
             selecting where to invert them.  If None, everywhere.
@@ -3148,10 +3214,11 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         array : int, array-like
             Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
-            The selection, as for :func:`flagged`.
+            The selection, as for :func:`flagged`, so a selection string is
+            accepted.
         consolidated_flag : str, list, :class:`BitSelector`
             The bit to set where the selection is met, as for
-            :func:`turn_on`.
+            :func:`turn_on`: a name, not a selection string.
         select : array-like, int, tuple, slice, optional
             Instance form only, by keyword: a boolean array or an index
             limiting where to look.  If None, everywhere.
@@ -3188,7 +3255,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         array : int, array-like
             Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`, optional
-            The bits to unpack.  A selector must be a plain set of names.
+            The bits to unpack: a name or a list of names.  A selection
+            string is refused, and a selector must be a plain set of names.
             If None, every declared bit is unpacked, retired ones included.
 
         Returns
@@ -3200,9 +3268,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised as by :func:`flagged`.
+            Raised as by :func:`flagged`, or if ``flag`` is a selection string.
         """
         values = cls._values(array)
+        cls._refuse_selection_string(flag)
         if flag is None:
             names = cls.all_keys()
         elif isinstance(flag, BitSelector):

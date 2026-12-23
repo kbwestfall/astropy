@@ -1609,6 +1609,123 @@ def test_parse_agrees_with_pixel_logic():
     assert accepted > 250, f"Only {accepted} of 500 random strings were accepted"
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "SATURATED | COSMICRAY",
+        "SATURATED & COSMICRAY",
+        "(SATURATED | COSMICRAY) &! NODATA",
+        "* - NODATA",
+        "*",
+        "SATURATED",
+    ],
+)
+def test_flagged_reads_a_selection_string(spec):
+    """A string given as flag to flagged() is read by parse()."""
+    expected = ImageBitMask.flagged(IMAGE_VALUES, flag=ImageBitMask.parse(spec))
+    assert_array_equal(
+        ImageBitMask.flagged(IMAGE_VALUES, flag=spec),
+        expected,
+        err_msg=f"flagged() did not select what parse({spec!r}) selects",
+    )
+    mask = ImageBitMask(IMAGE_VALUES)
+    assert_array_equal(
+        mask.flagged(flag=spec, invert=True),
+        ~expected,
+        err_msg=f"The instance form did not read {spec!r} as a selection string",
+    )
+
+
+def test_consolidate_reads_a_selection_string():
+    """The selection given to consolidate() may be a selection string."""
+    spec = "(SATURATED | COSMICRAY) &! NODATA"
+    out = ImageBitMask.consolidate(IMAGE_VALUES, spec, "USER")
+    expected = ImageBitMask.consolidate(IMAGE_VALUES, ImageBitMask.parse(spec), "USER")
+    assert_array_equal(
+        out, expected, err_msg="consolidate() did not read the selection string"
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "match"),
+    [
+        ("4", r"Unrecognized bits for ImageBitMask: \['4'\]"),
+        ("saturated", r"Unrecognized bits for ImageBitMask: \['saturated'\]"),
+        ("SATURATED | HOT", "Cannot parse 'SATURATED | HOT'"),
+        ("SATURATED | COSMICRAY & BPM", "mixed without parentheses"),
+    ],
+)
+def test_flagged_refuses_bad_strings(spec, match):
+    """A word that is not a bit is an unknown name; a bad string cannot be parsed."""
+    with pytest.raises(BitMaskError, match=match):
+        ImageBitMask.flagged(IMAGE_VALUES, flag=spec)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        lambda spec: ImageBitMask.turn_on(IMAGE_VALUES, spec),
+        lambda spec: ImageBitMask.turn_off(IMAGE_VALUES, spec),
+        lambda spec: ImageBitMask.toggle(IMAGE_VALUES, spec),
+        lambda spec: ImageBitMask.unpack(IMAGE_VALUES, flag=spec),
+        lambda spec: ImageBitMask.consolidate(IMAGE_VALUES, "NODATA", spec),
+        lambda spec: ImageBitMask(IMAGE_VALUES.copy()).turn_on(spec),
+    ],
+)
+def test_bits_to_change_are_not_a_selection_string(method):
+    """
+    The methods that change or unpack bits take names, not selection strings,
+    and the error suggests the list of names to give instead.
+    """
+    with pytest.raises(
+        BitMaskError,
+        match=re.escape(
+            "'SATURATED | COSMICRAY' is a selection string, which says which "
+            "elements to test.  Give the bits to change or unpack as a bit name or "
+            "a list of names, such as ['SATURATED', 'COSMICRAY']."
+        ),
+    ):
+        method("SATURATED | COSMICRAY")
+    with pytest.raises(BitMaskError, match=r"such as ImageBitMask\.keys\(\)"):
+        method("*")
+
+
+def test_bits_to_change_may_still_be_names_and_lists():
+    """A name, a list of names and a set selector still name bits to change."""
+    expected = ImageBitMask.turn_on(
+        ImageBitMask.turn_on(IMAGE_VALUES, "SATURATED"), "COSMICRAY"
+    )
+    for flag in (
+        ["SATURATED", "COSMICRAY"],
+        ImageBitMask.SATURATED | ImageBitMask.COSMICRAY,
+        ImageBitMask.parse("SATURATED | COSMICRAY"),
+    ):
+        assert_array_equal(
+            ImageBitMask.turn_on(IMAGE_VALUES, flag),
+            expected,
+            err_msg=f"turn_on() did not accept {flag!r}",
+        )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: ImageBitMask.flagged(IMAGE_VALUES, flag=["SATURATED | BPM", "USER"]),
+        lambda: ImageBitMask.turn_on(IMAGE_VALUES, ["SATURATED | BPM"]),
+        lambda: ImageBitMask.any_of("SATURATED | BPM"),
+    ],
+)
+def test_a_list_of_bits_holds_no_selection_strings(build):
+    """A selection string inside a list of bits is refused, with a hint."""
+    with pytest.raises(
+        BitMaskError,
+        match=re.escape(
+            "These are selection strings, not bit names: ['SATURATED | BPM']."
+        ),
+    ):
+        build()
+
+
 # ----------------------------------------------------------------------
 # Headers
 # ----------------------------------------------------------------------

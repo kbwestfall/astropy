@@ -66,18 +66,28 @@ bit attributes cannot be reassigned afterward (see :class:`BitMaskMeta`).
 Selecting bits
 --------------
 
-Bits are always referred to by name, never by value.  A method's ``flag``
-argument takes a name, a list of names, or a :class:`BitSelector`, built from
-the bit attributes and methods, or parsed from a selection string:
+Bits are always referred to by name, never by value.  Which elements to test
+is given to :func:`~BitMask.flagged` and :func:`~BitMask.consolidate` as a
+selection string, a logical expression over bit names (see
+:func:`BitMask.parse` for the syntax):
 
 .. code-block:: python
 
-    B = ImageBitMask
-    B.SATURATED | B.COSMICRAY  # either bit
-    B.any_of().without(B.NODATA)  # any bit except NODATA
-    B.any_of(B.SATURATED).none_of(B.COSMICRAY)  # SATURATED, but no cosmic ray
-    B.all_of(B.SATURATED, B.COSMICRAY)  # both bits
-    B.parse("(* - NODATA) &! COSMICRAY")  # any bit but NODATA, no cosmic ray
+    mask.flagged(flag="SATURATED | COSMICRAY")  # either bit
+    mask.flagged(flag="* - NODATA")  # any bit except NODATA
+    mask.flagged(flag="SATURATED &! COSMICRAY")  # SATURATED, but no cosmic ray
+    mask.flagged(flag="SATURATED & COSMICRAY")  # both bits
+    mask.flagged(flag="(* - NODATA) &! COSMICRAY")  # any but NODATA, no cosmic ray
+
+The same selections can be built in code as a :class:`BitSelector`, from the
+bit attributes and methods of the class, such as
+``ImageBitMask.SATURATED | ImageBitMask.COSMICRAY``.
+
+The methods that change or unpack bits (:func:`~BitMask.turn_on`,
+:func:`~BitMask.turn_off`, :func:`~BitMask.toggle`, :func:`~BitMask.unpack`
+and the bit :func:`~BitMask.consolidate` sets) take the bits as a name or a
+list of names, such as ``["SATURATED", "COSMICRAY"]``, and refuse a selection
+string, which says which elements to test rather than which bits to change.
 
 Masks as data
 -------------
@@ -794,9 +804,11 @@ class BitSelector:
     A selection of bits of one :class:`BitMask` class.
 
     A selector says which elements of a mask a method tests, or which bits it
-    sets.  It is a logical expression over the bits of an element.  Selectors
-    are usually built from a mask class, with its bit attributes and methods,
-    or from a string with :func:`BitMask.parse`:
+    sets.  It is a logical expression over the bits of an element.  Most
+    selections are written as selection strings, which :func:`BitMask.flagged`
+    and :func:`BitMask.consolidate` accept as they are and
+    :func:`BitMask.parse` turns into a selector.  A selector is built in code
+    from a mask class, with its bit attributes and methods:
 
     .. code-block:: python
 
@@ -861,9 +873,10 @@ class BitSelector:
     ------
     BitMaskError
         Raised if more than one of ``any_of``, ``all_of`` and ``odd_of`` is
-        given, no term is given, a name is not a bit of ``bitmask``, a
-        selector of another class is given, ``all_of`` or ``odd_of`` has too
-        few terms, or the selector provably selects nothing.
+        given, no term is given, a name is not a bit of ``bitmask``, a term
+        is a selection string rather than a bit name, a selector of another
+        class is given, ``all_of`` or ``odd_of`` has too few terms, or the
+        selector provably selects nothing.
     TypeError
         Raised if ``bitmask`` is not a :class:`BitMask` subclass.
     """
@@ -2267,8 +2280,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     Raises
     ------
     BitMaskError
-        Raised if ``array`` is not integers, or ``array`` is given with
-        ``shape`` or ``signed``.
+        Raised if ``array`` is not integers or is an instance of another
+        class, or ``array`` is given with ``shape`` or ``signed``.
 
     Notes
     -----
@@ -2729,6 +2742,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         ``~``, ``,`` and ``+`` are not accepted.  Spaces between tokens are
         ignored, and ``&!`` is a single token.
 
+        :func:`flagged` and :func:`consolidate` accept a selection string as
+        it is, so there is seldom a need to call this method directly.
+
         ``*``, ``&``, ``|`` and ``!`` are special in YAML and in shells, so
         quote a selection string wherever it is written.  ``str(selector)``
         gives a string that this method reads back into an equal selector.
@@ -2780,8 +2796,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         flag : str, list, :class:`BitSelector`, None
-            The bits.  A selection string is read by :func:`parse`.  If None, every declared bit,
-            retired ones included.
+            The bits.  A selection string is read by :func:`parse`.  If None,
+            every declared bit, retired ones included.
 
         Returns
         -------
@@ -3027,9 +3043,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a name is not a bit of this class, the values are not
-            integers, a selected bit does not fit in their type, or an
-            instance has no array.
+            Raised if a selection string cannot be parsed or provably selects
+            nothing, a list of bits holds a selection string, a name is not a
+            bit of this class, the values are not integers, a selected bit
+            does not fit in their type, or an instance has no array.
         """
         values = cls._values(array)
         if flag is None and len(cls.all_keys()) == 0:
@@ -3112,9 +3129,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a bit is not a bit of this class, or is retired, or does
-            not fit in the values' type, the values are not integers, or an
-            instance has no array.
+            Raised if ``flag`` is a selection string or a selector that is not
+            a plain set of names, a bit is not a bit of this class, or is
+            retired, or does not fit in the values' type, the values are not
+            integers, or an instance has no array.
         """
         values = cls._values(array)
         names = cls._set_of_names(flag, allow_retired=False)
@@ -3151,9 +3169,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a bit is not a bit of this class or does not fit in the
-            values' type, the values are not integers, or an instance has no
-            array.
+            Raised if ``flag`` is a selection string or a selector that is not
+            a plain set of names, a bit is not a bit of this class or does not
+            fit in the values' type, the values are not integers, or an
+            instance has no array.
         """
         values = cls._values(array)
         names = cls._set_of_names(flag, allow_retired=True)
@@ -3190,9 +3209,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a bit is not a bit of this class, or is retired, or does
-            not fit in the values' type, the values are not integers, or an
-            instance has no array.
+            Raised if ``flag`` is a selection string or a selector that is not
+            a plain set of names, a bit is not a bit of this class, or is
+            retired, or does not fit in the values' type, the values are not
+            integers, or an instance has no array.
         """
         values = cls._values(array)
         names = cls._set_of_names(flag, allow_retired=False)
@@ -3689,10 +3709,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         """
         Return a short hash of the bit names and descriptions, in bit order.
 
-        :func:`validate_header` compares names and positions, which catches a
-        bit inserted, removed or renamed.  It cannot catch a bit whose meaning
-        changed while its name stayed the same; comparing this fingerprint
-        can.
+        :func:`validate_header` compares names and positions, which catches
+        any change of a bit's name or position, adding or removing a bit
+        included.  It cannot catch a bit whose meaning changed while its name
+        stayed the same; comparing this fingerprint can.
 
         Retiring a bit does not change the fingerprint, since retirement is
         exactly the change that files written beforehand must survive.
@@ -3802,15 +3822,16 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Check that a header's bit definitions match this class.
 
         A mask value only means anything with respect to the definitions in
-        force when it was written.  If a bit has been inserted, removed or
-        renamed since, every stored value is silently reinterpreted, so the
-        mismatch is reported rather than tolerated.
+        force when it was written.  If a bit's name or position has changed
+        since, or a bit has been added or removed, a stored value could be
+        silently reinterpreted, so any such difference, in either direction,
+        is reported rather than tolerated.
 
         If the header also records a :func:`fingerprint` and it differs from
         this class's, a description changed while its name stayed the same.
         That is reported as a :class:`~astropy.nddata.BitMaskWarning`, not an error,
         since a reworded description usually leaves the meaning unchanged.  A
-        header without a fingerprint is checked by name only.
+        header without a fingerprint is checked by names and positions only.
 
         Parameters
         ----------

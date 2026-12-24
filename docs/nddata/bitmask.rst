@@ -10,8 +10,9 @@ Introduction
 Data often carry an integer array in which each bit records one condition of
 the matching element: a saturated pixel, a cosmic ray, a pixel with no data.
 A subclass of `~astropy.nddata.BitMask` declares what each bit means. Called on
-the class, its methods test, set and select bits by name in raw integer
-arrays; an instance holds one such array, and can be the ``mask`` of an
+the class, its methods test and set bits by name in raw integer arrays, and
+select elements with readable strings such as
+``"(SATURATED | COSMICRAY) &! NODATA"``; an instance holds one such array, and can be the ``mask`` of an
 `~astropy.nddata.NDData` object, so that the reason each element is masked
 survives slicing, arithmetic and a round trip through a FITS file.
 
@@ -140,16 +141,19 @@ return new values of the same type:
       - What it does
     * - ``turn_on(array, flag)``, ``turn_off(array, flag)``,
         ``toggle(array, flag)``
-      - Set, clear or invert one bit or several.
+      - Set, clear or invert one bit or several, given by name or as a list
+        of names.
     * - ``flagged(array, flag=None, invert=False)``
       - True where the selection is met, or where it is not with
-        ``invert=True``. With no ``flag``, tests every declared bit.
+        ``invert=True``. ``flag`` is a bit name or a selection string (see
+        `Selecting Bits`_); with no ``flag``, tests every declared bit.
     * - ``flagged_bits(value)``
       - The names of the bits set in one value.
     * - ``unpack(array, flag=None)``
       - One boolean array per bit.
     * - ``consolidate(array, flag, consolidated_flag)``
-      - Set one bit wherever the selection ``flag`` is met.
+      - Set the bit ``consolidated_flag`` wherever the selection ``flag`` is
+        met.
     * - ``undeclared(array)``
       - True where a bit is set that the class does not declare.
 
@@ -160,84 +164,141 @@ so does using a bit that does not fit in the values' integer type, such as bit
 Selecting Bits
 ==============
 
-The ``flag`` argument takes a name, a list of names, or a
-`~astropy.nddata.BitSelector`. Reading a bit attribute on the class gives a
-selector, and the class's methods combine selectors:
+Which elements to select is written as a selection string: a logical
+expression over bit names. ``flagged`` takes one as its ``flag``, and so does
+``consolidate`` for the selection it tests, and the same string can be kept in
+a configuration file or typed at a prompt:
 
     >>> B = PixelBitMask
+    >>> values = np.array([0, 1, 2, 3, 4, 6], dtype=np.uint8)
+    >>> [B.flagged_bits(v) for v in values]
+    [[], ['NODATA'], ['SATURATED'], ['NODATA', 'SATURATED'], ['COSMICRAY'], ['SATURATED', 'COSMICRAY']]
+    >>> B.flagged(values, flag="SATURATED | COSMICRAY")
+    array([False, False,  True,  True,  True,  True])
+    >>> B.flagged(values, flag="SATURATED & COSMICRAY")
+    array([False, False, False, False, False,  True])
+    >>> B.flagged(values, flag="(SATURATED | COSMICRAY) &! NODATA")
+    array([False, False,  True, False,  True,  True])
+    >>> B.flagged(values, flag="* - NODATA")
+    array([False, False,  True,  True,  True,  True])
+
+==============  ===================================================
+String          Selects elements where
+==============  ===================================================
+``A``           bit ``A`` is set
+``*``           any declared bit is set, retired ones included
+``A | B``       at least one term is true
+``A & B``       every term is true
+``A ^ B``       an odd number of terms is true: for two, exactly one
+``S &! T``      ``S`` is met, and no term of ``T`` is true
+``S - T``       ``S`` is met, with the bits of ``T`` no longer tested
+``(...)``       the expression inside is one term
+==============  ===================================================
+
+A term is a bit name, ``*`` or a parenthesized expression, so selections nest:
+``"NODATA | (SATURATED & COSMICRAY)"``. A single name is just that bit, as in
+``flag="NODATA"`` above. The syntax is deliberately strict, and each rule
+turns a likely mistake into an error at the line that makes it:
+
+- **No operator precedence.** An operator may repeat (``"A | B | C"``,
+  ``"* - A - B"``), but two different operators cannot be mixed without
+  parentheses, so that every string reads the same way to everyone:
+
+      >>> B.flagged(values, flag="SATURATED | COSMICRAY & NODATA")
+      Traceback (most recent call last):
+          ...
+      astropy.nddata.bitmask.BitMaskError: Cannot parse 'SATURATED | COSMICRAY & NODATA': '|' and '&' are mixed without parentheses.  Add parentheses to say which applies first.
+
+- **Names, not values.** Names are case-sensitive, and integers are refused,
+  as are the ``~``, ``,`` and ``+`` of the deprecated
+  `~astropy.nddata.bitmask.interpret_bit_flags`. ``&!`` is a single token, with
+  no space inside it.
+- **A selection must be able to select something.** One that cannot, such as
+  ``"SATURATED &! SATURATED"``, raises `~astropy.nddata.BitMaskError`, as does
+  a bit name the class does not declare.
+- **Removing bits works on sets of names.** The left side of ``-`` is ``*``, a
+  name, or names joined by ``|``.
+
+Not testing a bit is different from rejecting the elements that have it.
+``"* - COSMICRAY"`` removes ``COSMICRAY`` from the bits tested, so an element
+with ``COSMICRAY`` and another bit is still selected for the other;
+``"* &! COSMICRAY"`` rejects every element that has ``COSMICRAY``, whatever
+else is set:
+
+    >>> both = np.array([2, 4, 6], dtype=np.uint8)
+    >>> B.flagged(both, flag="* - COSMICRAY")
+    array([ True, False,  True])
+    >>> B.flagged(both, flag="* &! COSMICRAY")
+    array([ True, False, False])
+
+A selection string says which *elements* to test, so it is accepted only where
+elements are tested. The methods that change or unpack bits, ``turn_on``,
+``turn_off``, ``toggle``, ``unpack`` and the bit ``consolidate`` sets, take a
+bit name or a list of names, and refuse a selection string:
+
+    >>> B.consolidate(values, "SATURATED & COSMICRAY", "NODATA")
+    array([0, 1, 2, 3, 4, 7], dtype=uint8)
+    >>> B.turn_on(values, ["SATURATED", "COSMICRAY"])
+    array([6, 7, 6, 7, 6, 6], dtype=uint8)
+    >>> B.turn_on(values, "SATURATED | COSMICRAY")
+    Traceback (most recent call last):
+        ...
+    astropy.nddata.bitmask.BitMaskError: 'SATURATED | COSMICRAY' is a selection string, which says which elements to test.  Give the bits to change or unpack as a bit name or a list of names, such as ['SATURATED', 'COSMICRAY'].
+
+``*``, ``&``, ``|`` and ``!`` are special in YAML and in shells, so quote a
+selection string wherever it is written:
+
+.. code-block:: yaml
+
+    mask:
+      reject: "(* - SATURATED) &! COSMICRAY"
+
+Selectors
+---------
+
+Under the hood, a selection string is read into a
+`~astropy.nddata.BitSelector`, which can also be built and used directly.
+`~astropy.nddata.BitMask.parse` returns the selector a string describes, and
+``str(selector)`` gives back a string that parses to an equal selector:
+
+    >>> selector = B.parse("(SATURATED | COSMICRAY) &! NODATA")
+    >>> selector
+    <PixelBitMask.SATURATED|COSMICRAY: 0b110, none of NODATA: 0b1>
+    >>> selector == B.any_of(B.SATURATED, B.COSMICRAY).none_of(B.NODATA)
+    True
+    >>> str(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA))
+    'NODATA | (SATURATED & COSMICRAY)'
+
+Reading a bit attribute on the class gives a selector for that bit, and the
+class's methods combine selectors, one for each operator:
+
     >>> B.SATURATED
     <PixelBitMask.SATURATED: 0b10>
     >>> B.SATURATED | B.COSMICRAY
     <PixelBitMask.SATURATED|COSMICRAY: 0b110>
-    >>> B.any_of().without(B.NODATA)
-    <PixelBitMask.SATURATED|COSMICRAY: 0b110>
     >>> B.all_of(B.SATURATED, B.COSMICRAY)
     <PixelBitMask: SATURATED & COSMICRAY>
-    >>> B.flagged(value, flag=B.any_of(B.SATURATED).none_of(B.NODATA))
-    array([False,  True,  True,  True])
 
-=========================  ==========  ===========================================
-Method                     String      Selects elements where
-=========================  ==========  ===========================================
-``any_of(...)``            ``A | B``   at least one term is true; with no
-                                       arguments, any declared bit is set (``*``)
-``all_of(...)``            ``A & B``   every term is true
-``odd_of(...)``            ``A ^ B``   an odd number of terms is true: for two,
-                                       exactly one
-``selector.none_of(...)``  ``A &! B``  the selection is met, and none of these
-                                       terms is true
-``selector.without(...)``  ``S - T``   the selection is met, with these bits no
-                                       longer tested
-=========================  ==========  ===========================================
+=========================  ==========
+Method                     String
+=========================  ==========
+``any_of(...)``            ``A | B``, and ``*`` with no arguments
+``all_of(...)``            ``A & B``
+``odd_of(...)``            ``A ^ B``
+``selector.none_of(...)``  ``S &! T``
+``selector.without(...)``  ``S - T``
+=========================  ==========
 
-A term is a bit name, a selector, or a list of them, and a selector given as a
-term is a sub-expression, so selections nest:
-
-    >>> B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA)
-    <PixelBitMask: NODATA | (SATURATED & COSMICRAY)>
-
-Two rules prevent common mistakes:
-
-- **Not testing a bit is different from rejecting the elements that have
-  it.** ``without`` removes a bit from those tested, so an element with that
-  bit and another is still selected for the other; ``none_of`` rejects every
-  element that has the bit, whatever else is set:
-
-      >>> both = np.array([2, 4, 6], dtype=np.uint8)
-      >>> B.flagged(both, flag=B.any_of().without(B.COSMICRAY))
-      array([ True, False,  True])
-      >>> B.flagged(both, flag=B.any_of().none_of(B.COSMICRAY))
-      array([ True, False, False])
-
-- **A selection must be able to select something.** One that cannot, such as a
-  bit rejected by its own ``none_of``, raises
-  `~astropy.nddata.BitMaskError`, since it is almost certainly a mistake.
+A term given to these methods is a bit name, a selector, or a list of them,
+and a selector given as a term is a sub-expression. A selector can be given
+as ``flag`` wherever a string can, and a selector that is a plain set of bits,
+such as ``B.SATURATED | B.COSMICRAY``, can also name the bits to change.
 
 Bits are compared by name, never by value: a value equals a bit's value only
 when no other bit is set, so ``value == 2`` misses every element with a second
 flag. For that reason a selector is not an integer, and comparing one with
 values raises `TypeError`; ``int(selector)`` gives the combined value if it is
-really needed.
-
-Selection Strings
------------------
-
-`~astropy.nddata.BitMask.parse` builds a selector from a string, for example
-from a configuration file, and ``str(selector)`` gives a string that
-``parse`` reads back into an equal selector:
-
-    >>> B.parse("(SATURATED | COSMICRAY) &! NODATA")
-    <PixelBitMask.SATURATED|COSMICRAY: 0b110, none of NODATA: 0b1>
-    >>> B.parse("* - NODATA") == B.any_of().without(B.NODATA)
-    True
-    >>> str(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA))
-    'NODATA | (SATURATED & COSMICRAY)'
-
-The operators have no precedence: an operator may repeat (``"A | B | C"``),
-but two different operators cannot be mixed without parentheses, so that every
-string reads the same way to everyone. The strings contain only bit names;
-integers, and the ``~``, ``,`` and ``+`` of the deprecated
-`~astropy.nddata.bitmask.interpret_bit_flags`, are refused.
+really needed, and ``B.from_value(6)`` builds a selector from one.
 
 Mask Instances
 ==============
@@ -255,6 +316,9 @@ name:
     np.True_
     >>> mask.flagged_bits((1, 2))
     ['SATURATED']
+    >>> mask.flagged(flag="COSMICRAY &! NODATA")
+    array([[ True, False, False],
+           [False, False, False]])
     >>> mask
     PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY: 1)
 
@@ -383,7 +447,8 @@ values:
 
 `~astropy.nddata.BitMask.validate_header` raises
 `~astropy.nddata.BitMaskError` if the header records no bits for the prefix,
-or if any bit was inserted, removed or renamed since the file was written. If
+or if any bit's name or position differs from the header's (a bit added,
+removed, moved or renamed since the file was written). If
 the names all match but the fingerprint does not, a description has changed;
 the values can still be read, so it issues a `~astropy.nddata.BitMaskWarning`.
 `~astropy.nddata.BitMask.parse_header` returns the recorded definitions as a
@@ -438,13 +503,13 @@ named as methods alongside the bits:
 
     >>> class PhotometryBitMask(PixelBitMask):
     ...     def bad_for_photometry(self):
-    ...         B = type(self)
-    ...         return self.flagged(flag=B.NODATA | B.SATURATED)
+    ...         return self.flagged(flag="NODATA | SATURATED")
     >>> PhotometryBitMask(np.array([0, 2, 4], dtype=np.uint8)).bad_for_photometry()
     array([False,  True, False])
 
-On an instance, ``self.NODATA`` is the `~astropy.nddata.BitPlane` of the bit,
-not a selector, so the selectors come from the class, ``type(self)``.
+To build a selector in such a method instead, take it from the class,
+``type(self)``: on an instance, ``self.NODATA`` is the
+`~astropy.nddata.BitPlane` of the bit, not a selector.
 
 Migrating from the Deprecated Functions
 =======================================
@@ -463,22 +528,24 @@ The functions and classes of :ref:`bitmask_details` are deprecated. A
     * - `~astropy.nddata.bitmask.bitfield_to_boolean_mask`
       - `~astropy.nddata.BitMask.flagged`
     * - `~astropy.nddata.bitmask.interpret_bit_flags`
-      - `~astropy.nddata.BitMask.parse`, or a `~astropy.nddata.BitSelector`
+      - A selection string, given as ``flag``;
+        `~astropy.nddata.BitMask.parse` returns the
+        `~astropy.nddata.BitSelector` it describes
     * - `~astropy.nddata.bitmask.BitFlagNameMap`,
         `~astropy.nddata.bitmask.extend_bit_flag_map`
       - A `~astropy.nddata.BitMask` subclass
     * - ``flags``, `~astropy.nddata.FlagCollection` and ``hdu_flags``
       - A `~astropy.nddata.BitMask` instance as the mask
 
-``ignore_flags`` names the bits *not* to test, so it becomes ``without``, and
-``flip_bits=True`` turns it into the bits to test. For example,
+``ignore_flags`` names the bits *not* to test, so it becomes ``-`` in a
+selection string (``"* - (A | B)"``), and with ``flip_bits=True`` it becomes
+the bits to test (``"A | B"``). For example,
 ``bitfield_to_boolean_mask([9, 10, 73, 217], ignore_flags='1,8,64')`` becomes:
 
     >>> raw = np.array([9, 10, 73, 217])
     >>> class DQBitMask(BitMask):
     ...     bits = [BitDef(f"BIT{k}", k, f"Flag {2**k}") for k in range(8)]
-    >>> D = DQBitMask
-    >>> D.flagged(raw, flag=D.any_of().without(D.BIT0, D.BIT3, D.BIT6))
+    >>> DQBitMask.flagged(raw, flag="* - (BIT0 | BIT3 | BIT6)")
     array([False,  True, False,  True])
 
 `~astropy.nddata.BitMask.to_flag_name_map` and
